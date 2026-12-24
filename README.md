@@ -70,9 +70,9 @@ go test -run '^$' -bench . -benchtime 0.25s -count 6
 ## Notes
 
 - zeroport is for tests and in-process communication. Connections are not encrypted or authenticated: any code that holds the `Network` or `Listener` can connect, so do not use it as a security boundary.
-- `Dial` blocks until the server calls `Accept`.
+- As with TCP, dialing succeeds before the server calls `Accept`. If nothing is listening on the name, it fails at once with `ErrConnRefused`, so call `Listen` before you connect.
 - In a `testing/synctest` bubble, shut everything down before the test function returns (for `net/http`, `Transport.CloseIdleConnections` and `Server.Close`). Otherwise synctest panics because goroutines are still blocked.
-- Closing a listener does not close accepted connections, as with TCP.
+- Closing a listener does not close accepted connections, as with TCP. Connections that were not accepted yet are closed.
 - A listener's address is its name. Clients get made-up addresses such as `192.0.2.1:10001` (a block reserved for documentation), so code that reads a client IP works.
 - The buffer size is a limit, not an up-front allocation: a connection's buffers grow as data is written, do not shrink, and are released once both ends are closed.
 

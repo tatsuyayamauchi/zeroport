@@ -50,15 +50,19 @@ func (a *clientAddrs) next() net.Addr {
 	}
 }
 
-// Listener is an in-memory [net.Listener].
+// Listener is an in-memory [net.Listener]. Create one with [Listen] or
+// [Network.Listen].
 type Listener struct {
 	addr    Addr
 	size    int
 	clients *clientAddrs // shared by the listeners of a Network
-	conns   chan net.Conn
-	done    chan struct{}
-	once    sync.Once
 	onClose func()
+	once    sync.Once
+
+	mu      sync.Mutex
+	arrived sync.Cond // signaled when pending or closed changes
+	pending []*Conn   // server ends that were dialed but not accepted yet
+	closed  bool
 }
 
 var _ net.Listener = (*Listener)(nil)
@@ -71,27 +75,31 @@ var _ net.Listener = (*Listener)(nil)
 func Listen(bufferSize int) *Listener { return newListener(networkName, bufferSize, new(clientAddrs)) }
 
 func newListener(name string, size int, clients *clientAddrs) *Listener {
-	return &Listener{
-		addr:    Addr{name},
-		size:    bufferSize(size),
-		clients: clients,
-		conns:   make(chan net.Conn),
-		done:    make(chan struct{}),
-	}
+	l := &Listener{addr: Addr{name}, size: bufferSize(size), clients: clients}
+	l.arrived.L = &l.mu
+	return l
 }
 
 // Addr returns the listener's address.
 func (l *Listener) Addr() net.Addr { return l.addr }
 
-// Close stops accepting connections and unblocks pending Accept and Dial calls.
-// As with any net.Listener, connections already accepted stay open.
+// Close stops accepting connections and unblocks pending Accept calls. As with
+// any net.Listener, connections already accepted stay open. Those still waiting
+// to be accepted are closed, so their clients read io.EOF.
 func (l *Listener) Close() error {
 	l.once.Do(func() {
 		// Release the name first: once Accept fails, it must be free to reuse.
 		if l.onClose != nil {
 			l.onClose()
 		}
-		close(l.done)
+		l.mu.Lock()
+		pending := l.pending
+		l.pending, l.closed = nil, true
+		l.arrived.Broadcast()
+		l.mu.Unlock()
+		for _, c := range pending {
+			c.Close()
+		}
 	})
 	return nil
 }
@@ -99,44 +107,43 @@ func (l *Listener) Close() error {
 // Accept waits for the next connection. After Close it returns an error
 // matching [net.ErrClosed].
 func (l *Listener) Accept() (net.Conn, error) {
-	select {
-	case <-l.done:
-		return nil, opError("accept", l.addr, net.ErrClosed)
-	default:
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for len(l.pending) == 0 && !l.closed {
+		l.arrived.Wait()
 	}
-	select {
-	case <-l.done:
+	if l.closed {
 		return nil, opError("accept", l.addr, net.ErrClosed)
-	case c := <-l.conns:
-		return c, nil
 	}
+	c := l.pending[0]
+	l.pending[0] = nil
+	l.pending = l.pending[1:]
+	return c, nil
 }
 
 // Dial is DialContext with [context.Background].
 func (l *Listener) Dial() (net.Conn, error) { return l.DialContext(context.Background(), "", "") }
 
-// DialContext connects to the listener. It blocks until the connection is
-// accepted, the listener is closed, or ctx is done. The network and address
-// arguments are ignored; they exist so the method fits
+// DialContext connects to the listener. As with TCP, it does not wait for
+// Accept: the connection is queued and can be written to right away. The queue
+// has no limit. DialContext never blocks, and fails only if the listener is
+// closed ([ErrConnRefused]) or ctx is already done.
+//
+// The network and address arguments are ignored; they exist so the method fits
 // [net/http.Transport.DialContext].
 func (l *Listener) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, opError("dial", l.addr, err)
 	}
-	select {
-	case <-l.done:
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
 		return nil, opError("dial", l.addr, ErrConnRefused)
-	default:
 	}
 	c, s := newPipe(l.size, l.clients.next(), l.addr)
-	select {
-	case <-ctx.Done():
-		return nil, opError("dial", l.addr, ctx.Err())
-	case <-l.done:
-		return nil, opError("dial", l.addr, ErrConnRefused)
-	case l.conns <- s:
-		return c, nil
-	}
+	l.pending = append(l.pending, s)
+	l.arrived.Signal()
+	return c, nil
 }
 
 func bufferSize(n int) int {

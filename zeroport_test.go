@@ -32,23 +32,91 @@ func TestDuplicateName(t *testing.T) {
 	}
 }
 
-// Closing a listener unblocks dials that nobody accepted.
-func TestCloseUnblocksDial(t *testing.T) {
+// Dial succeeds before Accept, connections are accepted in order, and data
+// written early is not lost.
+func TestDialBeforeAccept(t *testing.T) {
+	l := Listen(0)
+	defer l.Close()
+	for i := range 3 {
+		c, err := l.Dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Write([]byte{byte(i)})
+		c.Close()
+	}
+	for i := range 3 {
+		s, err := l.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := io.ReadAll(s); len(got) != 1 || got[0] != byte(i) || err != nil {
+			t.Errorf("connection %d: read %v, %v", i, got, err)
+		}
+	}
+}
+
+// Closing a listener closes connections nobody accepted, unblocks every Accept,
+// and leaves accepted connections open.
+func TestListenerClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		n := NewNetwork(64)
-		l, _ := n.Listen("a")
-		errs := make(chan error, 5)
-		for range 5 {
-			go func() { _, err := n.DialContext(context.Background(), "mem", "a"); errs <- err }()
+		l := Listen(0)
+		accepted, _ := l.Dial()
+		s, _ := l.Accept()
+		pending, _ := l.Dial()
+		read := make(chan error, 1)
+		go func() { _, err := pending.Read(make([]byte, 1)); read <- err }()
+		synctest.Wait()
+		l.Close()
+		if err := <-read; err != io.EOF {
+			t.Errorf("Read on a pending connection = %v", err)
+		}
+		if _, err := pending.Write([]byte("x")); !errors.Is(err, io.ErrClosedPipe) {
+			t.Errorf("Write on a pending connection = %v", err)
+		}
+		accepted.Write([]byte("x"))
+		if _, err := s.Read(make([]byte, 1)); err != nil {
+			t.Errorf("accepted connection: %v", err)
+		}
+
+		l = Listen(0)
+		errs := make(chan error, 3)
+		for range 3 {
+			go func() { _, err := l.Accept(); errs <- err }()
 		}
 		synctest.Wait()
 		l.Close()
-		for range 5 {
-			if err := <-errs; !errors.Is(err, ErrConnRefused) {
-				t.Error(err)
+		for range 3 {
+			if err := <-errs; !errors.Is(err, net.ErrClosed) {
+				t.Errorf("Accept = %v", err)
 			}
 		}
 	})
+}
+
+// However Dial and Close race, no connection is left dangling: it is refused,
+// accepted, or closed.
+func TestDialCloseRace(t *testing.T) {
+	for range 5000 {
+		l := Listen(0)
+		go func() {
+			if s, err := l.Accept(); err == nil {
+				s.Close()
+			}
+		}()
+		go l.Close()
+		c, err := l.Dial()
+		if err != nil {
+			if !errors.Is(err, ErrConnRefused) {
+				t.Fatal(err)
+			}
+			continue
+		}
+		c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+			t.Fatal(err)
+		}
+	}
 }
 
 // Client addresses are unique.
@@ -309,24 +377,13 @@ func TestWakesAllWaiters(t *testing.T) {
 	}
 }
 
-// select picks at random, so one attempt would not prove anything.
 func TestDialCanceledContext(t *testing.T) {
 	n := NewNetwork(0)
-	l, _ := n.Listen("a")
-	defer l.Close()
-	go func() {
-		for {
-			if _, err := l.Accept(); err != nil {
-				return
-			}
-		}
-	}()
+	n.Listen("a")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	for range 100 {
-		if _, err := n.DialContext(ctx, "", "a"); !errors.Is(err, context.Canceled) {
-			t.Fatal(err)
-		}
+	if _, err := n.DialContext(ctx, "", "a"); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }
 

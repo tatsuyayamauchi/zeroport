@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -126,6 +127,17 @@ func TestClientIP(t *testing.T) {
 	go http.Serve(proxy, rp)
 	get(t, &http.Client{Transport: tr}, "http://backend/", "192.0.2.1 ")
 	get(t, &http.Client{Transport: tr}, "http://proxy/", "192.0.2.1 192.0.2.1")
+}
+
+// A server that never accepts looks like a slow server, not a slow dial.
+func TestResponseHeaderTimeout(t *testing.T) {
+	l := zeroport.Listen(0)
+	defer l.Close()
+	c := &http.Client{Transport: &http.Transport{DialContext: l.DialContext, ResponseHeaderTimeout: 50 * time.Millisecond}}
+	_, err := c.Get("http://test/")
+	if err == nil || !strings.Contains(err.Error(), "awaiting response headers") {
+		t.Errorf("got %v", err)
+	}
 }
 
 func TestTLS(t *testing.T) {
