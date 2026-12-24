@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -105,6 +107,27 @@ func TestServers(t *testing.T) {
 	}
 }
 
+// Code that derives a client IP from the connection gets one.
+func TestClientIP(t *testing.T) {
+	n := zeroport.NewNetwork(0)
+	backend, _ := n.Listen("backend")
+	defer backend.Close()
+	e := echo.New()
+	e.GET("/", func(c *echo.Context) error {
+		return c.String(200, c.RealIP()+" "+c.Request().Header.Get("X-Forwarded-For"))
+	})
+	go http.Serve(backend, e)
+	proxy, _ := n.Listen("proxy")
+	defer proxy.Close()
+	tr := &http.Transport{DialContext: n.DialContext}
+	defer tr.CloseIdleConnections()
+	rp := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: "backend"})
+	rp.Transport = tr
+	go http.Serve(proxy, rp)
+	get(t, &http.Client{Transport: tr}, "http://backend/", "192.0.2.1 ")
+	get(t, &http.Client{Transport: tr}, "http://proxy/", "192.0.2.1 192.0.2.1")
+}
+
 func TestTLS(t *testing.T) {
 	l := zeroport.Listen(1024)
 	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, r.Proto) }))
@@ -114,7 +137,7 @@ func TestTLS(t *testing.T) {
 	s.StartTLS()
 	defer s.Close()
 	c := s.Client()
-	c.Transport.(*http.Transport).DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return l.DialContext(ctx) }
+	c.Transport.(*http.Transport).DialContext = l.DialContext
 	get(t, c, "https://example.com/", "HTTP/2.0")
 }
 
@@ -167,9 +190,9 @@ func TestNoSpuriousCancel(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 16 {
 		wg.Go(func() {
-			tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				dials.Add(1)
-				return l.DialContext(ctx)
+				return l.DialContext(ctx, network, addr)
 			}}
 			defer tr.CloseIdleConnections()
 			for range 5000 {

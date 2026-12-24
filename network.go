@@ -10,6 +10,7 @@ import (
 // create one Network per test and parallel tests cannot see each other.
 type Network struct {
 	size      int
+	clients   clientAddrs
 	mu        sync.Mutex
 	listeners map[string]*Listener
 }
@@ -20,14 +21,15 @@ func NewNetwork(bufSize int) *Network {
 }
 
 // Listen announces name on the network. It returns an error matching
-// [ErrAddrInUse] while another open listener holds the name.
-func (n *Network) Listen(name string) (net.Listener, error) {
+// [ErrAddrInUse] while another open listener holds the name. Names are compared
+// exactly: they are case-sensitive, and a name like ":80" is not a wildcard.
+func (n *Network) Listen(name string) (*Listener, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if _, ok := n.listeners[name]; ok {
 		return nil, opError("listen", Addr{name}, ErrAddrInUse)
 	}
-	l := newListener(name, n.size)
+	l := newListener(name, n.size, &n.clients)
 	l.onClose = func() {
 		n.mu.Lock()
 		defer n.mu.Unlock()
@@ -40,12 +42,15 @@ func (n *Network) Listen(name string) (net.Listener, error) {
 // DialContext connects to the listener named address. If there is none and
 // address has the form "host:port", it tries "host". The network argument is
 // ignored; it exists so the method fits [net/http.Transport.DialContext].
+//
+// It fails at once with an error matching [ErrConnRefused] if there is no such
+// listener, and otherwise behaves like [Listener.DialContext].
 func (n *Network) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	l := n.lookup(address)
 	if l == nil {
 		return nil, opError("dial", Addr{address}, ErrConnRefused)
 	}
-	return l.DialContext(ctx)
+	return l.DialContext(ctx, network, address)
 }
 
 func (n *Network) lookup(address string) *Listener {

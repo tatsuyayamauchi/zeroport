@@ -10,7 +10,6 @@ package zeroport
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -31,18 +30,31 @@ var (
 	ErrConnRefused = errors.New("connection refused")
 )
 
-// Addr is the address of an in-memory endpoint.
+// Addr is the address of a [Listener]: the name it was given.
 type Addr struct{ name string }
 
 func (Addr) Network() string  { return networkName }
 func (a Addr) String() string { return a.name }
 
-var clientSeq atomic.Uint64
+// clientAddrs hands out client addresses. They are *net.TCPAddr values from
+// 192.0.2.0/24, a block reserved for documentation, so that code expecting an
+// IP address and port, such as HTTP middleware, works unchanged.
+type clientAddrs struct{ n atomic.Uint64 }
+
+func (a *clientAddrs) next() net.Addr {
+	const firstPort, ports, hosts = 10001, 65535 - 10001 + 1, 254
+	i := a.n.Add(1) - 1
+	return &net.TCPAddr{
+		IP:   net.IPv4(192, 0, 2, byte(1+i/ports%hosts)),
+		Port: int(firstPort + i%ports),
+	}
+}
 
 // Listener is an in-memory [net.Listener].
 type Listener struct {
 	addr    Addr
 	size    int
+	clients *clientAddrs // shared by the listeners of a Network
 	conns   chan net.Conn
 	done    chan struct{}
 	once    sync.Once
@@ -56,14 +68,15 @@ var _ net.Listener = (*Listener)(nil)
 // direction of a connection; 0 means [DefaultBufferSize]. Buffers are allocated
 // as data is written, so a large limit costs nothing until it is used. It panics
 // if bufferSize is negative.
-func Listen(bufferSize int) *Listener { return newListener(networkName, bufferSize) }
+func Listen(bufferSize int) *Listener { return newListener(networkName, bufferSize, new(clientAddrs)) }
 
-func newListener(name string, size int) *Listener {
+func newListener(name string, size int, clients *clientAddrs) *Listener {
 	return &Listener{
-		addr:  Addr{name},
-		size:  bufferSize(size),
-		conns: make(chan net.Conn),
-		done:  make(chan struct{}),
+		addr:    Addr{name},
+		size:    bufferSize(size),
+		clients: clients,
+		conns:   make(chan net.Conn),
+		done:    make(chan struct{}),
 	}
 }
 
@@ -100,11 +113,13 @@ func (l *Listener) Accept() (net.Conn, error) {
 }
 
 // Dial is DialContext with [context.Background].
-func (l *Listener) Dial() (net.Conn, error) { return l.DialContext(context.Background()) }
+func (l *Listener) Dial() (net.Conn, error) { return l.DialContext(context.Background(), "", "") }
 
 // DialContext connects to the listener. It blocks until the connection is
-// accepted, the listener is closed, or ctx is done.
-func (l *Listener) DialContext(ctx context.Context) (net.Conn, error) {
+// accepted, the listener is closed, or ctx is done. The network and address
+// arguments are ignored; they exist so the method fits
+// [net/http.Transport.DialContext].
+func (l *Listener) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, opError("dial", l.addr, err)
 	}
@@ -113,8 +128,7 @@ func (l *Listener) DialContext(ctx context.Context) (net.Conn, error) {
 		return nil, opError("dial", l.addr, ErrConnRefused)
 	default:
 	}
-	client := Addr{fmt.Sprintf("client-%d", clientSeq.Add(1))}
-	c, s := newPipe(l.size, client, l.addr)
+	c, s := newPipe(l.size, l.clients.next(), l.addr)
 	select {
 	case <-ctx.Done():
 		return nil, opError("dial", l.addr, ctx.Err())
@@ -135,6 +149,6 @@ func bufferSize(n int) int {
 	return n
 }
 
-func opError(op string, a Addr, err error) error {
+func opError(op string, a net.Addr, err error) error {
 	return &net.OpError{Op: op, Net: networkName, Addr: a, Err: err}
 }

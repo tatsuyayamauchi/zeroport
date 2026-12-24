@@ -38,7 +38,7 @@ conn, err := grpc.NewClient("passthrough:///api",
 	}))
 ```
 
-For a single server, `zeroport.Listen(0)` returns a listener with its own `DialContext`.
+For a single server, skip the network: `zeroport.Listen(0)` returns a listener whose `DialContext` fits `http.Transport` too.
 
 ## Why not bufconn?
 
@@ -73,7 +73,7 @@ go test -run '^$' -bench . -benchtime 0.25s -count 6
 - `Dial` blocks until the server calls `Accept`.
 - In a `testing/synctest` bubble, shut everything down before the test function returns (for `net/http`, `Transport.CloseIdleConnections` and `Server.Close`). Otherwise synctest panics because goroutines are still blocked.
 - Closing a listener does not close accepted connections, as with TCP.
-- `RemoteAddr` is a name such as `client-1`, not an IP address, so code that derives a client IP from it (for example Echo's `RealIP`) gets an empty string.
+- A listener's address is its name. Clients get made-up addresses such as `192.0.2.1:10001` (a block reserved for documentation), so code that reads a client IP works.
 - The buffer size is a limit, not an up-front allocation: a connection's buffers grow as data is written, do not shrink, and are released once both ends are closed.
 
 ## Development

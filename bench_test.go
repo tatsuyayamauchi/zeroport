@@ -2,7 +2,6 @@ package zeroport_test
 
 import (
 	"bytes"
-	"context"
 	"io"
 	"net"
 	"net/http"
@@ -31,8 +30,7 @@ var networks = []network{
 	}},
 	{"zeroport", func() (net.Listener, *http.Transport) {
 		l := zeroport.Listen(0)
-		return l, &http.Transport{MaxIdleConnsPerHost: 100,
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return l.DialContext(ctx) }}
+		return l, &http.Transport{MaxIdleConnsPerHost: 100, DialContext: l.DialContext}
 	}},
 }
 

@@ -172,7 +172,7 @@ func TestPartialWriteAndErrors(t *testing.T) {
 // contents when they grow while wrapped around.
 func TestBufferGrowth(t *testing.T) {
 	c, s := Pipe(4096)
-	h := c.(*conn).w
+	h := c.w
 	if len(h.buf) != 0 {
 		t.Fatalf("new connection allocated %d bytes", len(h.buf))
 	}
@@ -238,7 +238,7 @@ func TestNameReleasedBeforeAcceptFails(t *testing.T) {
 func TestCloseWrite(t *testing.T) {
 	c, s := Pipe(0)
 	c.Write([]byte("req"))
-	if err := c.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
+	if err := c.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := io.ReadAll(s); string(got) != "req" || err != nil {
@@ -350,7 +350,7 @@ func TestBufferSizeAndLookup(t *testing.T) {
 	withPort, _ := n.Listen("a:80")
 	for _, tc := range []struct {
 		addr string
-		want net.Listener
+		want *Listener
 	}{{"a", plain}, {"a:80", withPort}, {"a:81", plain}} {
 		go n.DialContext(t.Context(), "", tc.addr)
 		s, err := tc.want.Accept()
@@ -368,4 +368,47 @@ func TestBufferSizeAndLookup(t *testing.T) {
 		}
 	}()
 	Listen(-1)
+}
+
+func TestAddresses(t *testing.T) {
+	n := NewNetwork(0)
+	l, _ := n.Listen("api")
+	l2, _ := n.Listen("web")
+	seen := map[string]bool{}
+	for _, l := range []*Listener{l, l2} {
+		accepted := make(chan net.Conn, 1)
+		go func() { s, _ := l.Accept(); accepted <- s }()
+		c, err := l.Dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := <-accepted
+		if c.RemoteAddr() != l.Addr() || s.LocalAddr() != l.Addr() || c.LocalAddr() != s.RemoteAddr() {
+			t.Errorf("client %v -> %v, server %v -> %v", c.LocalAddr(), c.RemoteAddr(), s.LocalAddr(), s.RemoteAddr())
+		}
+		host, _, err := net.SplitHostPort(s.RemoteAddr().String())
+		if err != nil || net.ParseIP(host) == nil {
+			t.Errorf("client address %v has no IP: %v", s.RemoteAddr(), err)
+		}
+		if seen[s.RemoteAddr().String()] {
+			t.Errorf("client address %v reused within a network", s.RemoteAddr())
+		}
+		seen[s.RemoteAddr().String()] = true
+	}
+	if got := l.Addr().Network() + " " + l.Addr().String(); got != "zeroport api" {
+		t.Errorf("listener address = %q", got)
+	}
+}
+
+func TestClientAddressRange(t *testing.T) {
+	var a clientAddrs
+	for _, tc := range []struct {
+		n    uint64
+		want string
+	}{{0, "192.0.2.1:10001"}, {55534, "192.0.2.1:65535"}, {55535, "192.0.2.2:10001"}, {55535*254 - 1, "192.0.2.254:65535"}, {55535 * 254, "192.0.2.1:10001"}} {
+		a.n.Store(tc.n)
+		if got := a.next().String(); got != tc.want {
+			t.Errorf("address %d = %s, want %s", tc.n, got, tc.want)
+		}
+	}
 }

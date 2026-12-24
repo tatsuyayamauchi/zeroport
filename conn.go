@@ -11,25 +11,35 @@ import (
 // Pipe returns the two ends of a buffered, full-duplex connection. Unlike
 // [net.Pipe], writes return as soon as the data fits in the buffer.
 // See [Listen] for bufSize.
-func Pipe(bufSize int) (net.Conn, net.Conn) {
+func Pipe(bufSize int) (*Conn, *Conn) {
 	return newPipe(bufferSize(bufSize), Addr{"pipe"}, Addr{"pipe"})
 }
 
-func newPipe(size int, client, server Addr) (*conn, *conn) {
+func newPipe(size int, client, server net.Addr) (*Conn, *Conn) {
 	a, b := newHalf(size), newHalf(size)
-	return &conn{r: a, w: b, local: client, remote: server},
-		&conn{r: b, w: a, local: server, remote: client}
+	return &Conn{r: a, w: b, local: client, remote: server},
+		&Conn{r: b, w: a, local: server, remote: client}
 }
 
-type conn struct {
+// Conn is an in-memory [net.Conn]. Every connection made by this package has
+// the dynamic type *Conn, so methods beyond net.Conn, such as CloseWrite, are
+// available through a type assertion. Create one with [Pipe] or by dialing.
+type Conn struct {
 	r, w          *half
-	local, remote Addr
+	local, remote net.Addr
 }
 
-func (c *conn) LocalAddr() net.Addr  { return c.local }
-func (c *conn) RemoteAddr() net.Addr { return c.remote }
+var _ net.Conn = (*Conn)(nil)
 
-func (c *conn) Read(b []byte) (int, error) {
+// LocalAddr returns the address of this end.
+func (c *Conn) LocalAddr() net.Addr { return c.local }
+
+// RemoteAddr returns the address of the peer.
+func (c *Conn) RemoteAddr() net.Addr { return c.remote }
+
+// Read reads buffered data, waiting until there is some. After the peer closes
+// its writing side it returns the remaining data and then io.EOF.
+func (c *Conn) Read(b []byte) (int, error) {
 	n, err := c.r.read(b)
 	if err != nil && err != io.EOF {
 		err = c.ioError("read", err)
@@ -37,7 +47,9 @@ func (c *conn) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func (c *conn) Write(b []byte) (int, error) {
+// Write copies b into the buffer, waiting for space as needed. If it fails, it
+// reports how many bytes were written.
+func (c *Conn) Write(b []byte) (int, error) {
 	n, err := c.w.write(b)
 	if err != nil {
 		err = c.ioError("write", err)
@@ -45,11 +57,13 @@ func (c *conn) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func (c *conn) ioError(op string, err error) error {
+func (c *Conn) ioError(op string, err error) error {
 	return &net.OpError{Op: op, Net: networkName, Source: c.local, Addr: c.remote, Err: err}
 }
 
-func (c *conn) Close() error {
+// Close closes both directions and unblocks pending calls. The peer can still
+// read data that was already written.
+func (c *Conn) Close() error {
 	c.r.closeRead()
 	c.w.closeWrite()
 	return nil
@@ -57,19 +71,21 @@ func (c *conn) Close() error {
 
 // CloseWrite closes the writing side only. The peer reads the remaining data
 // and then io.EOF.
-func (c *conn) CloseWrite() error {
+func (c *Conn) CloseWrite() error {
 	c.w.closeWrite()
 	return nil
 }
 
-func (c *conn) SetDeadline(t time.Time) error {
+// SetDeadline sets the read and write deadlines. See [net.Conn].
+func (c *Conn) SetDeadline(t time.Time) error {
 	if err := c.SetReadDeadline(t); err != nil {
 		return err
 	}
 	return c.SetWriteDeadline(t)
 }
 
-func (c *conn) SetReadDeadline(t time.Time) error {
+// SetReadDeadline sets the read deadline. See [net.Conn].
+func (c *Conn) SetReadDeadline(t time.Time) error {
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
 	if c.r.readClosed {
@@ -79,7 +95,8 @@ func (c *conn) SetReadDeadline(t time.Time) error {
 	return nil
 }
 
-func (c *conn) SetWriteDeadline(t time.Time) error {
+// SetWriteDeadline sets the write deadline. See [net.Conn].
+func (c *Conn) SetWriteDeadline(t time.Time) error {
 	c.r.mu.Lock()
 	closed := c.r.readClosed // set only by Close
 	c.r.mu.Unlock()

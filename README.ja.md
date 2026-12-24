@@ -38,7 +38,7 @@ conn, err := grpc.NewClient("passthrough:///api",
 	}))
 ```
 
-サーバーが 1 つだけなら、`zeroport.Listen(0)` が返すリスナーの `DialContext` で直接つなげます。
+サーバーが 1 つだけなら `Network` は不要です。`zeroport.Listen(0)` が返すリスナーの `DialContext` も、そのまま `http.Transport` に渡せます。
 
 ## bufconn との違い
 
@@ -73,7 +73,7 @@ go test -run '^$' -bench . -benchtime 0.25s -count 6
 - `Dial` は、サーバーが `Accept` を呼ぶまで待ちます。
 - `testing/synctest` の中で使うときは、テストの関数を抜ける前にすべて終了させてください（`net/http` なら `Transport.CloseIdleConnections` と `Server.Close`）。待機中の goroutine が残っていると、synctest が panic します。
 - リスナーを閉じても、受け付け済みの接続は閉じません（TCP と同じ）。
-- `RemoteAddr` は IP アドレスではなく、`client-1` のような名前です。そこからクライアントの IP を求める処理（Echo の `RealIP` など）は、空文字列を返します。
+- リスナーのアドレスは、その名前です。クライアントには `192.0.2.1:10001` のような架空のアドレス（文書用に予約された範囲）が付くので、クライアントの IP を読む処理も動きます。
 - バッファーサイズは上限で、最初に確保する量ではありません。接続のバッファーは、書き込まれたデータに応じて広がります。途中で縮むことはなく、両端を閉じると解放されます。
 
 ## 開発
