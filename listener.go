@@ -1,0 +1,134 @@
+// Package zeroport provides in-memory implementations of [net.Listener] and
+// [net.Conn], so that clients and servers can talk to each other inside one
+// process without opening a port.
+//
+// Any server that accepts a net.Listener (net/http, Echo, Gin, gRPC, ...) and
+// any client with a pluggable dialer can use it unchanged. It also works inside
+// a [testing/synctest] bubble.
+package zeroport
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+	"sync/atomic"
+)
+
+// DefaultBufferSize is the per-direction buffer size used when 0 is given.
+const DefaultBufferSize = 64 << 10
+
+const networkName = "zeroport"
+
+var (
+	// ErrAddrInUse is returned by [Network.Listen] when the name is taken.
+	ErrAddrInUse = errors.New("address already in use")
+	// ErrConnRefused is returned when nothing is listening on the address.
+	ErrConnRefused = errors.New("connection refused")
+)
+
+// Addr is the address of an in-memory endpoint.
+type Addr struct{ name string }
+
+func (Addr) Network() string  { return networkName }
+func (a Addr) String() string { return a.name }
+
+var clientSeq atomic.Uint64
+
+// Listener is an in-memory [net.Listener].
+type Listener struct {
+	addr    Addr
+	size    int
+	conns   chan net.Conn
+	done    chan struct{}
+	once    sync.Once
+	onClose func()
+}
+
+var _ net.Listener = (*Listener)(nil)
+
+// Listen returns an unnamed Listener, reachable only through its own Dial and
+// DialContext methods. bufferSize is the number of bytes buffered in each
+// direction of a connection; 0 means [DefaultBufferSize].
+func Listen(bufferSize int) *Listener { return newListener(networkName, bufferSize) }
+
+func newListener(name string, size int) *Listener {
+	return &Listener{
+		addr:  Addr{name},
+		size:  bufferSize(size),
+		conns: make(chan net.Conn),
+		done:  make(chan struct{}),
+	}
+}
+
+// Addr returns the listener's address.
+func (l *Listener) Addr() net.Addr { return l.addr }
+
+// Close stops accepting connections and unblocks pending Accept and Dial calls.
+// As with any net.Listener, connections already accepted stay open.
+func (l *Listener) Close() error {
+	l.once.Do(func() {
+		close(l.done)
+		if l.onClose != nil {
+			l.onClose()
+		}
+	})
+	return nil
+}
+
+// Accept waits for the next connection. After Close it returns an error
+// matching [net.ErrClosed].
+func (l *Listener) Accept() (net.Conn, error) {
+	select {
+	case <-l.done:
+		return nil, opError("accept", l.addr, net.ErrClosed)
+	default:
+	}
+	select {
+	case <-l.done:
+		return nil, opError("accept", l.addr, net.ErrClosed)
+	case c := <-l.conns:
+		return c, nil
+	}
+}
+
+// Dial is DialContext with [context.Background].
+func (l *Listener) Dial() (net.Conn, error) { return l.DialContext(context.Background()) }
+
+// DialContext connects to the listener. It blocks until the connection is
+// accepted, the listener is closed, or ctx is done.
+func (l *Listener) DialContext(ctx context.Context) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, opError("dial", l.addr, err)
+	}
+	select {
+	case <-l.done:
+		return nil, opError("dial", l.addr, ErrConnRefused)
+	default:
+	}
+	client := Addr{fmt.Sprintf("client-%d", clientSeq.Add(1))}
+	c, s := newPipe(l.size, client, l.addr)
+	select {
+	case <-ctx.Done():
+		return nil, opError("dial", l.addr, ctx.Err())
+	case <-l.done:
+		return nil, opError("dial", l.addr, ErrConnRefused)
+	case l.conns <- s:
+		return c, nil
+	}
+}
+
+func bufferSize(n int) int {
+	if n < 0 {
+		panic("zeroport: negative buffer size")
+	}
+	if n == 0 {
+		return DefaultBufferSize
+	}
+	return n
+}
+
+func opError(op string, a Addr, err error) error {
+	return &net.OpError{Op: op, Net: networkName, Addr: a, Err: err}
+}
