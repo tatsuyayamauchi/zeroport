@@ -1,5 +1,7 @@
 # zeroport
 
+English | [日本語](README.ja.md)
+
 In-memory `net.Listener` and `net.Conn` for Go. Run clients and servers in one process without opening a port.
 
 - Works with anything that takes a `net.Listener`: `net/http`, Echo, Gin, fasthttp, gRPC, TLS
@@ -15,6 +17,7 @@ Requires Go 1.27 or later.
 network := zeroport.NewNetwork(0) // 0 = default buffer size (64 KiB)
 l, err := network.Listen("api")
 
+// Pick the one for your server.
 go http.Serve(l, handler)                       // net/http
 go echo.StartConfig{Listener: l}.Start(ctx, e)  // Echo v5
 go engine.RunListener(l)                        // Gin
