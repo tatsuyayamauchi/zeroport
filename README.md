@@ -46,6 +46,7 @@ If you only test one HTTP handler, `httptest.NewTestServer` (Go 1.27) may be all
 
 ## Notes
 
+- zeroport is for tests and in-process communication. Connections are not encrypted or authenticated: any code that holds the `Network` or `Listener` can connect, so do not use it as a security boundary.
 - `Dial` blocks until the server calls `Accept`.
 - Closing a listener does not close accepted connections, as with TCP.
 - `RemoteAddr` is a name such as `client-1`, not an IP address, so code that derives a client IP from it (for example Echo's `RealIP`) gets an empty string.
