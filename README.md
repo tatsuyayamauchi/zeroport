@@ -45,6 +45,8 @@ If you only test one HTTP handler, `httptest.NewTestServer` (Go 1.27) may be all
 
 - `Dial` blocks until the server calls `Accept`.
 - Closing a listener does not close accepted connections, as with TCP.
+- `RemoteAddr` is a name such as `client-1`, not an IP address, so code that derives a client IP from it (for example Echo's `RealIP`) gets an empty string.
+- Each connection allocates its buffers up front: 2 x the buffer size. Pass a smaller size if you open many connections.
 
 ## Development
 
