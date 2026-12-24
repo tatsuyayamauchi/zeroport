@@ -2,6 +2,8 @@
 
 English | [日本語](README.ja.md)
 
+[![CI](https://github.com/tatsuyayamauchi/zeroport/actions/workflows/ci.yml/badge.svg)](https://github.com/tatsuyayamauchi/zeroport/actions/workflows/ci.yml)
+
 In-memory `net.Listener` and `net.Conn` for Go. Run clients and servers in one process without opening a port.
 
 - Works with anything that takes a `net.Listener`: `net/http`, Echo, Gin, fasthttp, gRPC, TLS
@@ -43,6 +45,27 @@ For a single server, `zeroport.Listen(0)` returns a listener with its own `DialC
 In `google.golang.org/grpc/test/bufconn` (checked at v1.86.0), a deadline can fire after it was cleared. `net/http` sets and clears a deadline between keep-alive requests, so request contexts are sometimes canceled for no reason, which shows up as flaky tests. zeroport ignores stale timers.
 
 If you only test one HTTP handler, `httptest.NewTestServer` (Go 1.27) may be all you need.
+
+## Performance
+
+Time per HTTP request with a `net/http` client and server, in microseconds (median of 6 runs, Go 1.27.5):
+
+| | macOS, TCP | macOS, zeroport | Linux, TCP | Linux, zeroport |
+|---|---:|---:|---:|---:|
+| Request on a reused connection | 69.1 | 11.3 | 15.8 | 8.9 |
+| Request on a new connection | 1,009 | 25.2 | 54.2 | 20.4 |
+| 1 MiB download | 236 | 90 | 169 | 69 |
+| 1 MiB upload | 825 | 131 | 178 | 92 |
+
+TCP is loopback TCP on `127.0.0.1`. macOS is an Apple M2 on macOS 27.3; Linux is a 2-CPU arm64 Docker VM on the same machine. The gap is much wider on macOS, where loopback TCP is slower.
+
+These numbers measure the transport alone. Tests that also query a database or do other real work spend most of their time there, so a whole test suite will not speed up by these ratios, and may not speed up at all.
+
+To reproduce:
+
+```sh
+go test -run '^$' -bench . -benchtime 0.25s -count 6
+```
 
 ## Notes
 

@@ -2,6 +2,8 @@
 
 [English](README.md) | 日本語
 
+[![CI](https://github.com/tatsuyayamauchi/zeroport/actions/workflows/ci.yml/badge.svg)](https://github.com/tatsuyayamauchi/zeroport/actions/workflows/ci.yml)
+
 Go のインメモリの `net.Listener` と `net.Conn` です。ポートを開かずに、1 つのプロセスの中でクライアントとサーバーを動かせます。
 
 - `net.Listener` を受け取るものなら何でも使えます（`net/http`、Echo、Gin、fasthttp、gRPC、TLS）
@@ -43,6 +45,27 @@ conn, err := grpc.NewClient("passthrough:///api",
 `google.golang.org/grpc/test/bufconn`（v1.86.0 で確認）では、解除したはずの期限が後から効くことがあります。`net/http` は keep-alive のリクエストの合間に期限の設定と解除をするため、リクエストのコンテキストが理由なくキャンセルされることがあり、テストがときどき失敗する原因になります。zeroport は、古いタイマーを無視します。
 
 HTTP のハンドラーを 1 つテストするだけなら、`httptest.NewTestServer`（Go 1.27）で足りるかもしれません。
+
+## 性能
+
+`net/http` のクライアントとサーバーで測った、HTTP の 1 リクエストあたりの時間です（単位はマイクロ秒、6 回の中央値、Go 1.27.5）。
+
+| | macOS・TCP | macOS・zeroport | Linux・TCP | Linux・zeroport |
+|---|---:|---:|---:|---:|
+| 接続を使い回すリクエスト | 69.1 | 11.3 | 15.8 | 8.9 |
+| 毎回つなぎ直すリクエスト | 1,009 | 25.2 | 54.2 | 20.4 |
+| 1 MiB のダウンロード | 236 | 90 | 169 | 69 |
+| 1 MiB のアップロード | 825 | 131 | 178 | 92 |
+
+TCP は `127.0.0.1` のループバックです。macOS は Apple M2（macOS 27.3）、Linux は同じマシンの Docker の VM（2 CPU、arm64）で測りました。ループバックの TCP が遅い macOS のほうが、差は大きく出ます。
+
+この数値は、通信の部分だけを測ったものです。データベースへの問い合わせなど、ほかの処理もするテストでは、時間の大半がそちらにかかります。そのため、テスト全体がこの比率で速くなるわけではなく、まったく変わらないこともあります。
+
+再現するには、次のコマンドを実行します。
+
+```sh
+go test -run '^$' -bench . -benchtime 0.25s -count 6
+```
 
 ## 注意点
 
