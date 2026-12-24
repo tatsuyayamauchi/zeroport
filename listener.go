@@ -54,7 +54,8 @@ var _ net.Listener = (*Listener)(nil)
 // Listen returns an unnamed Listener, reachable only through its own Dial and
 // DialContext methods. bufferSize is the most bytes buffered in each
 // direction of a connection; 0 means [DefaultBufferSize]. Buffers are allocated
-// as data is written, so a large limit costs nothing until it is used.
+// as data is written, so a large limit costs nothing until it is used. It panics
+// if bufferSize is negative.
 func Listen(bufferSize int) *Listener { return newListener(networkName, bufferSize) }
 
 func newListener(name string, size int) *Listener {
@@ -73,10 +74,11 @@ func (l *Listener) Addr() net.Addr { return l.addr }
 // As with any net.Listener, connections already accepted stay open.
 func (l *Listener) Close() error {
 	l.once.Do(func() {
-		close(l.done)
+		// Release the name first: once Accept fails, it must be free to reuse.
 		if l.onClose != nil {
 			l.onClose()
 		}
+		close(l.done)
 	})
 	return nil
 }

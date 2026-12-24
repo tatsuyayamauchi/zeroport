@@ -14,7 +14,7 @@ type Network struct {
 	listeners map[string]*Listener
 }
 
-// NewNetwork returns an empty Network. See [Listen] for bufferSize.
+// NewNetwork returns an empty Network. See [Listen] for bufSize.
 func NewNetwork(bufSize int) *Network {
 	return &Network{size: bufferSize(bufSize), listeners: map[string]*Listener{}}
 }

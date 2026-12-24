@@ -55,21 +55,24 @@ func each(b *testing.B, f func(b *testing.B, c *http.Client, url string)) {
 	}
 }
 
-func do(b *testing.B, c *http.Client, method, url string, body []byte) {
+func do(b *testing.B, c *http.Client, method, url string, body []byte, want int64) {
 	req, _ := http.NewRequest(method, url, bytes.NewReader(body))
 	res, err := c.Do(req)
 	if err != nil {
 		b.Fatal(err)
 	}
-	io.Copy(io.Discard, res.Body)
+	n, err := io.Copy(io.Discard, res.Body)
 	res.Body.Close()
+	if err != nil || res.StatusCode != http.StatusOK || n != want {
+		b.Fatalf("%s %s: status %d, %d bytes, %v", method, url, res.StatusCode, n, err)
+	}
 }
 
 // One request on a connection that is reused.
 func BenchmarkKeepAlive(b *testing.B) {
 	each(b, func(b *testing.B, c *http.Client, u string) {
 		for b.Loop() {
-			do(b, c, "GET", u+"/small", nil)
+			do(b, c, "GET", u+"/small", nil, 2)
 		}
 	})
 }
@@ -79,7 +82,7 @@ func BenchmarkNewConn(b *testing.B) {
 	each(b, func(b *testing.B, c *http.Client, u string) {
 		c.Transport.(*http.Transport).DisableKeepAlives = true
 		for b.Loop() {
-			do(b, c, "GET", u+"/small", nil)
+			do(b, c, "GET", u+"/small", nil, 2)
 		}
 	})
 }
@@ -87,7 +90,7 @@ func BenchmarkNewConn(b *testing.B) {
 func BenchmarkDownload1MiB(b *testing.B) {
 	each(b, func(b *testing.B, c *http.Client, u string) {
 		for b.Loop() {
-			do(b, c, "GET", u+"/large", nil)
+			do(b, c, "GET", u+"/large", nil, 1<<20)
 		}
 	})
 }
@@ -95,7 +98,7 @@ func BenchmarkDownload1MiB(b *testing.B) {
 func BenchmarkUpload1MiB(b *testing.B) {
 	each(b, func(b *testing.B, c *http.Client, u string) {
 		for b.Loop() {
-			do(b, c, "POST", u+"/upload", payload)
+			do(b, c, "POST", u+"/upload", payload, 0)
 		}
 	})
 }

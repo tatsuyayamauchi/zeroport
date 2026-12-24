@@ -221,3 +221,151 @@ func TestBufferGrowth(t *testing.T) {
 		t.Fatalf("len(buf) = %d, want the limit 4096", len(h.buf))
 	}
 }
+
+// The name is free as soon as Accept reports that the listener is closed.
+func TestNameReleasedBeforeAcceptFails(t *testing.T) {
+	for range 50000 {
+		n := NewNetwork(0)
+		l, _ := n.Listen("a")
+		go l.Close()
+		l.Accept()
+		if _, err := n.Listen("a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCloseWrite(t *testing.T) {
+	c, s := Pipe(0)
+	c.Write([]byte("req"))
+	if err := c.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(s); string(got) != "req" || err != nil {
+		t.Errorf("peer read %q, %v", got, err)
+	}
+	if _, err := c.Write([]byte("x")); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("Write after CloseWrite = %v", err)
+	}
+	// The other direction still works, including deadlines.
+	if err := c.SetDeadline(time.Now().Add(time.Minute)); err != nil {
+		t.Errorf("SetDeadline after CloseWrite = %v", err)
+	}
+	s.Write([]byte("res"))
+	s.Close()
+	if got, err := io.ReadAll(c); string(got) != "res" || err != nil {
+		t.Errorf("read %q, %v", got, err)
+	}
+	c.Close()
+	for name, set := range map[string]func(time.Time) error{
+		"SetDeadline": c.SetDeadline, "SetReadDeadline": c.SetReadDeadline, "SetWriteDeadline": c.SetWriteDeadline,
+	} {
+		if err := set(time.Time{}); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("%s after Close = %v", name, err)
+		}
+	}
+}
+
+// A Write waiting for space fails when the peer closes.
+func TestPeerCloseUnblocksWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, s := Pipe(1)
+		errs := make(chan error, 1)
+		go func() { _, err := c.Write([]byte("xx")); errs <- err }()
+		synctest.Wait()
+		s.Close()
+		if err := <-errs; !errors.Is(err, io.ErrClosedPipe) {
+			t.Errorf("pending Write = %v", err)
+		}
+		if _, err := c.Write([]byte("x")); !errors.Is(err, io.ErrClosedPipe) {
+			t.Errorf("Write to closed peer = %v", err)
+		}
+	})
+}
+
+// Every waiter that can make progress is woken, without help from later calls.
+func TestWakesAllWaiters(t *testing.T) {
+	for range 50 {
+		synctest.Test(t, func(t *testing.T) {
+			c, s := Pipe(4)
+			done := make(chan struct{}, 2)
+			go func() { c.Write(make([]byte, 5)); done <- struct{}{} }()
+			synctest.Wait()
+			go func() { c.Write(make([]byte, 1)); done <- struct{}{} }()
+			synctest.Wait()
+			io.ReadFull(s, make([]byte, 4))
+			<-done
+			<-done
+
+			c, s = Pipe(4)
+			for range 2 {
+				go func() { s.Read(make([]byte, 1)); done <- struct{}{} }()
+			}
+			synctest.Wait()
+			c.Write(make([]byte, 2))
+			<-done
+			<-done
+		})
+	}
+}
+
+// select picks at random, so one attempt would not prove anything.
+func TestDialCanceledContext(t *testing.T) {
+	n := NewNetwork(0)
+	l, _ := n.Listen("a")
+	defer l.Close()
+	go func() {
+		for {
+			if _, err := l.Accept(); err != nil {
+				return
+			}
+		}
+	}()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 100 {
+		if _, err := n.DialContext(ctx, "", "a"); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestReadEdgeCases(t *testing.T) {
+	c, s := Pipe(0)
+	if n, err := s.Read(nil); n != 0 || err != nil {
+		t.Errorf("empty Read = %d, %v", n, err)
+	}
+	c.Write([]byte("x"))
+	s.SetReadDeadline(time.Unix(1, 0))
+	_, err := s.Read(make([]byte, 1))
+	var ne net.Error
+	if _, ok := err.(*net.OpError); !ok || !errors.Is(err, os.ErrDeadlineExceeded) || !errors.As(err, &ne) || !ne.Timeout() {
+		t.Errorf("Read past the deadline with data buffered = %#v", err)
+	}
+}
+
+func TestBufferSizeAndLookup(t *testing.T) {
+	n := NewNetwork(4)
+	plain, _ := n.Listen("a")
+	withPort, _ := n.Listen("a:80")
+	for _, tc := range []struct {
+		addr string
+		want net.Listener
+	}{{"a", plain}, {"a:80", withPort}, {"a:81", plain}} {
+		go n.DialContext(t.Context(), "", tc.addr)
+		s, err := tc.want.Accept()
+		if err != nil || s.LocalAddr() != tc.want.Addr() {
+			t.Fatalf("%s reached %v, %v", tc.addr, s, err)
+		}
+		s.SetWriteDeadline(time.Now().Add(time.Millisecond))
+		if n, _ := s.Write(make([]byte, 100)); n != 4 {
+			t.Errorf("buffered %d bytes, want 4", n)
+		}
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("Listen(-1) did not panic")
+		}
+	}()
+	Listen(-1)
+}

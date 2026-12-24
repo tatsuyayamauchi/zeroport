@@ -57,9 +57,9 @@ Time per HTTP request with a `net/http` client and server, in microseconds (medi
 | 1 MiB download | 236 | 90 | 169 | 69 |
 | 1 MiB upload | 825 | 131 | 178 | 92 |
 
-TCP is loopback TCP on `127.0.0.1`. macOS is an Apple M2 on macOS 27.3; Linux is a 2-CPU arm64 Docker VM on the same machine. The gap is much wider on macOS, where loopback TCP is slower.
+TCP is loopback TCP on `127.0.0.1`. macOS is an Apple M2 on macOS 27.3; Linux is a 2-CPU arm64 Docker VM on the same machine. Except for downloads, the gap is much wider on macOS, where loopback TCP is slower.
 
-These numbers measure the transport alone. Tests that also query a database or do other real work spend most of their time there, so a whole test suite will not speed up by these ratios, and may not speed up at all.
+The handlers do almost no work, so these numbers are mostly transport and `net/http` overhead. Tests that also query a database or do other real work spend most of their time there, so a whole test suite will not speed up by these ratios, and may not speed up at all.
 
 To reproduce:
 
@@ -71,9 +71,10 @@ go test -run '^$' -bench . -benchtime 0.25s -count 6
 
 - zeroport is for tests and in-process communication. Connections are not encrypted or authenticated: any code that holds the `Network` or `Listener` can connect, so do not use it as a security boundary.
 - `Dial` blocks until the server calls `Accept`.
+- In a `testing/synctest` bubble, shut everything down before the test function returns (for `net/http`, `Transport.CloseIdleConnections` and `Server.Close`). Otherwise synctest panics because goroutines are still blocked.
 - Closing a listener does not close accepted connections, as with TCP.
 - `RemoteAddr` is a name such as `client-1`, not an IP address, so code that derives a client IP from it (for example Echo's `RealIP`) gets an empty string.
-- The buffer size is a limit, not an up-front allocation: a connection's buffers grow as data is written and are freed when it is closed.
+- The buffer size is a limit, not an up-front allocation: a connection's buffers grow as data is written, do not shrink, and are released once both ends are closed.
 
 ## Development
 

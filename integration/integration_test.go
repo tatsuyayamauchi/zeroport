@@ -91,6 +91,9 @@ func TestServers(t *testing.T) {
 				})
 			}
 			wg.Wait()
+			// Transport may have dialed connections it never used. Shutdown waits
+			// more than 5 seconds for those unless the client closes them.
+			client.CloseIdleConnections()
 			cancel()
 			l.Close()
 			select {
@@ -152,7 +155,7 @@ func TestConformance(t *testing.T) {
 // cleared deadline leaks, the contexts of later requests are canceled.
 func TestNoSpuriousCancel(t *testing.T) {
 	l := zeroport.Listen(1024)
-	var canceled atomic.Int64
+	var canceled, dials atomic.Int64
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(20 * time.Microsecond)
 		if r.Context().Err() != nil {
@@ -164,7 +167,10 @@ func TestNoSpuriousCancel(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 16 {
 		wg.Go(func() {
-			tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return l.DialContext(ctx) }}
+			tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				dials.Add(1)
+				return l.DialContext(ctx)
+			}}
 			defer tr.CloseIdleConnections()
 			for range 5000 {
 				get(t, &http.Client{Transport: tr}, "http://test/", "")
@@ -174,5 +180,10 @@ func TestNoSpuriousCancel(t *testing.T) {
 	wg.Wait()
 	if n := canceled.Load(); n > 0 {
 		t.Errorf("%d request contexts were canceled", n)
+	}
+	// A leaked timeout can also break the connection between requests, which the
+	// client hides by dialing again.
+	if n := dials.Load(); n != 16 {
+		t.Errorf("dialed %d times, want one connection per client (16)", n)
 	}
 }

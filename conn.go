@@ -32,7 +32,7 @@ func (c *conn) RemoteAddr() net.Addr { return c.remote }
 func (c *conn) Read(b []byte) (int, error) {
 	n, err := c.r.read(b)
 	if err != nil && err != io.EOF {
-		err = opError("read", c.remote, err)
+		err = c.ioError("read", err)
 	}
 	return n, err
 }
@@ -40,9 +40,13 @@ func (c *conn) Read(b []byte) (int, error) {
 func (c *conn) Write(b []byte) (int, error) {
 	n, err := c.w.write(b)
 	if err != nil {
-		err = opError("write", c.remote, err)
+		err = c.ioError("write", err)
 	}
 	return n, err
+}
+
+func (c *conn) ioError(op string, err error) error {
+	return &net.OpError{Op: op, Net: networkName, Source: c.local, Addr: c.remote, Err: err}
 }
 
 func (c *conn) Close() error {
@@ -76,10 +80,16 @@ func (c *conn) SetReadDeadline(t time.Time) error {
 }
 
 func (c *conn) SetWriteDeadline(t time.Time) error {
+	c.r.mu.Lock()
+	closed := c.r.readClosed // set only by Close
+	c.r.mu.Unlock()
+	if closed {
+		return opError("set", c.local, net.ErrClosed)
+	}
 	c.w.mu.Lock()
 	defer c.w.mu.Unlock()
 	if c.w.writeClosed {
-		return opError("set", c.local, net.ErrClosed)
+		return nil // after CloseWrite, as with TCP: no error, and nothing to time out
 	}
 	c.w.writeDeadline.set(&c.w.mu, &c.w.canWrite, t)
 	return nil
@@ -199,6 +209,7 @@ func (h *half) closeRead() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.readClosed = true
+	h.buf, h.start, h.n = nil, 0, 0 // nobody can read it anymore
 	h.readDeadline.stop()
 	h.canRead.Broadcast()
 	h.canWrite.Broadcast()
@@ -217,9 +228,10 @@ func (h *half) closeWrite() {
 //
 // Timer.Stop does not wait for a callback that has already started, so a stale
 // callback may run after the deadline was moved or cleared. Each change bumps
-// gen, and a callback from an older generation does nothing. Without this,
-// net/http sees a spurious timeout on a keep-alive connection and cancels the
-// context of every later request on it.
+// gen, and a callback from an older generation does nothing. A deadline in the
+// past, which net/http uses between keep-alive requests, takes effect without a
+// timer. A leaked timeout there would make net/http cancel the context of every
+// later request on the connection.
 type deadline struct {
 	gen     uint64
 	timer   *time.Timer
