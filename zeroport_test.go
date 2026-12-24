@@ -167,3 +167,57 @@ func TestPartialWriteAndErrors(t *testing.T) {
 		t.Errorf("Dial after Close = %v", err)
 	}
 }
+
+// Buffers are allocated on demand, grow up to the limit, and keep their
+// contents when they grow while wrapped around.
+func TestBufferGrowth(t *testing.T) {
+	c, s := Pipe(4096)
+	h := c.(*conn).w
+	if len(h.buf) != 0 {
+		t.Fatalf("new connection allocated %d bytes", len(h.buf))
+	}
+	write := func(b []byte) {
+		t.Helper()
+		if n, err := c.Write(b); n != len(b) || err != nil {
+			t.Fatalf("Write = %d, %v", n, err)
+		}
+	}
+	read := func(n int) []byte {
+		t.Helper()
+		b := make([]byte, n)
+		if _, err := io.ReadFull(s, b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	seq := func(from, n int) []byte {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte(from + i)
+		}
+		return b
+	}
+
+	write(seq(0, 500))
+	if len(h.buf) != minBufferSize {
+		t.Fatalf("len(buf) = %d, want %d", len(h.buf), minBufferSize)
+	}
+	read(400)            // data is now [400, 500)
+	write(seq(500, 300)) // wraps around the 512-byte buffer
+	if len(h.buf) != minBufferSize || h.start+h.n <= len(h.buf) {
+		t.Fatalf("expected wrapped data: len=%d start=%d n=%d", len(h.buf), h.start, h.n)
+	}
+	write(seq(800, 2000)) // grows while wrapped
+	if got, want := read(2400), seq(400, 2400); string(got) != string(want) {
+		t.Fatal("data corrupted by growth")
+	}
+
+	// A write larger than the limit fills the buffer to the limit and blocks.
+	c.SetWriteDeadline(time.Now().Add(10 * time.Millisecond))
+	if n, err := c.Write(make([]byte, 10000)); n != 4096 || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("Write = %d, %v; want 4096, deadline exceeded", n, err)
+	}
+	if len(h.buf) != 4096 {
+		t.Fatalf("len(buf) = %d, want the limit 4096", len(h.buf))
+	}
+}

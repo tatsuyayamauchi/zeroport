@@ -87,12 +87,16 @@ func (c *conn) SetWriteDeadline(t time.Time) error {
 
 // half is one direction of a connection: a ring buffer guarded by mu.
 //
+// The buffer starts empty and grows on demand up to limit, so idle and
+// short-lived connections stay cheap. It is not shrunk again.
+//
 // All waiting uses sync.Cond rather than a second mutex, so blocked goroutines
 // honor deadlines and Close, and count as durably blocked for testing/synctest.
 type half struct {
 	mu                          sync.Mutex
 	canRead, canWrite           sync.Cond
 	buf                         []byte
+	limit                       int // largest len(buf)
 	start, n                    int // data is n bytes from start, wrapping around
 	readDeadline, writeDeadline deadline
 	readClosed, writeClosed     bool
@@ -100,7 +104,7 @@ type half struct {
 }
 
 func newHalf(size int) *half {
-	h := &half{buf: make([]byte, size)}
+	h := &half{limit: size}
 	h.canRead.L, h.canWrite.L = &h.mu, &h.mu
 	return h
 }
@@ -154,8 +158,11 @@ func (h *half) write(b []byte) (int, error) {
 			return total, nil
 		}
 		if h.n == len(h.buf) {
-			h.canWrite.Wait()
-			continue
+			if len(h.buf) == h.limit {
+				h.canWrite.Wait()
+				continue
+			}
+			h.grow(len(b))
 		}
 		end := (h.start + h.n) % len(h.buf)
 		n := copy(h.buf[end:min(end+len(h.buf)-h.n, len(h.buf))], b)
@@ -164,6 +171,16 @@ func (h *half) write(b []byte) (int, error) {
 		total += n
 		h.canRead.Broadcast()
 	}
+}
+
+// grow enlarges the buffer to hold at least need more bytes if the limit
+// allows, and at least doubles it so that repeated growth stays cheap.
+func (h *half) grow(need int) {
+	size := min(max(2*len(h.buf), minBufferSize, h.n+need), h.limit)
+	buf := make([]byte, size)
+	n := copy(buf, h.buf[h.start:min(h.start+h.n, len(h.buf))])
+	copy(buf[n:], h.buf[:h.n-n])
+	h.buf, h.start = buf, 0
 }
 
 func (h *half) writeErr() error {

@@ -16,8 +16,11 @@ import (
 	"sync/atomic"
 )
 
-// DefaultBufferSize is the per-direction buffer size used when 0 is given.
+// DefaultBufferSize is the per-direction buffer limit used when 0 is given.
 const DefaultBufferSize = 64 << 10
+
+// minBufferSize is the size a buffer starts at when it is first written to.
+const minBufferSize = 512
 
 const networkName = "zeroport"
 
@@ -49,8 +52,9 @@ type Listener struct {
 var _ net.Listener = (*Listener)(nil)
 
 // Listen returns an unnamed Listener, reachable only through its own Dial and
-// DialContext methods. bufferSize is the number of bytes buffered in each
-// direction of a connection; 0 means [DefaultBufferSize].
+// DialContext methods. bufferSize is the most bytes buffered in each
+// direction of a connection; 0 means [DefaultBufferSize]. Buffers are allocated
+// as data is written, so a large limit costs nothing until it is used.
 func Listen(bufferSize int) *Listener { return newListener(networkName, bufferSize) }
 
 func newListener(name string, size int) *Listener {
